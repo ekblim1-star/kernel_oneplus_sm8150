@@ -1,0 +1,71 @@
+name: Build OnePlus 7T Kernel (ath9k_htc)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kernel
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio curl flex git kmod libelf-dev libssl-dev python3 zip zstd
+
+      - name: Download Android Clang r563880c
+        run: |
+          mkdir -p clang
+          curl -sL "https://github.com/SA9990/Toolchain/releases/download/clang-r563880c/clang-r563880c.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+          rm clang.tar.gz
+
+      - name: Download AR9271 firmware
+        run: |
+          mkdir -p firmware/ath9k_htc
+          curl -sL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath9k_htc/htc_9271-1.4.0.fw" -o firmware/ath9k_htc/htc_9271-1.4.0.fw
+          cp firmware/ath9k_htc/htc_9271-1.4.0.fw firmware/htc_9271.fw
+
+      - name: Add ath9k_htc & mac80211 config fragment
+        run: |
+          cat << 'EOF' > arch/arm64/configs/vendor/ath9k.config
+          CONFIG_FW_LOADER=y
+          CONFIG_EXTRA_FIRMWARE="ath9k_htc/htc_9271-1.4.0.fw htc_9271.fw"
+          CONFIG_EXTRA_FIRMWARE_DIR="firmware"
+          CONFIG_CFG80211_WEXT=y
+          CONFIG_MAC80211=y
+          CONFIG_MAC80211_RC_MINSTREL=y
+          CONFIG_MAC80211_RC_MINSTREL_HT=y
+          CONFIG_MAC80211_LEDS=y
+          CONFIG_ATH_COMMON=y
+          CONFIG_ATH9K_HW=y
+          CONFIG_ATH9K_COMMON=y
+          CONFIG_ATH9K_HTC=y
+          EOF
+
+      - name: Compile kernel
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $MAKE_ARGS vendor/sm8150-perf_defconfig vendor/oplus.config vendor/ath9k.config
+          make -j$(nproc) $MAKE_ARGS Image
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp out/arch/arm64/boot/Image AnyKernel3/
+          sed -i 's/do.devicecheck=1/do.devicecheck=1/' AnyKernel3/anykernel.sh
+          sed -i 's/device.name1=.*/device.name1=hotdogb/' AnyKernel3/anykernel.sh
+          sed -i 's/device.name2=.*/device.name2=OnePlus7T/' AnyKernel3/anykernel.sh
+          sed -i 's/BLOCK=.*/BLOCK=auto;/' AnyKernel3/anykernel.sh
+          sed -i 's/IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=1;/' AnyKernel3/anykernel.sh
+          cd AnyKernel3
+          zip -r9 ../AnyKernel3-hotdogb-ath9k.zip * -x .git README.md '*placeholder'
+
+      - name: Upload AnyKernel3 zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-hotdogb-ath9k
+          path: AnyKernel3-hotdogb-ath9k.zip
