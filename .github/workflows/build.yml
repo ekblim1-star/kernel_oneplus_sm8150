@@ -1,4 +1,4 @@
-name: Build OnePlus 7T Kernel (ath9k_htc)
+name: Build OnePlus 7T Kernel (ath9k_htc + qca_cld3)
 
 on:
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
           curl -sL "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath9k_htc/htc_9271-1.4.0.fw" -o firmware/ath9k_htc/htc_9271-1.4.0.fw
           cp firmware/ath9k_htc/htc_9271-1.4.0.fw firmware/htc_9271.fw
 
-      - name: Add ath9k_htc & mac80211 config fragment
+      - name: Add ath9k_htc, mac80211 & qca_cld3 config fragment
         run: |
           cat << 'EOF' > arch/arm64/configs/vendor/ath9k.config
           CONFIG_FW_LOADER=y
@@ -43,17 +43,21 @@ jobs:
           CONFIG_ATH9K_HW=y
           CONFIG_ATH9K_COMMON=y
           CONFIG_ATH9K_HTC=y
+          CONFIG_QCA_CLD_WLAN=m
+          CONFIG_QCA_CLD_WLAN_PROFILE="default"
           EOF
 
-      - name: Compile kernel
+      - name: Compile kernel & modules
         run: |
           export PATH="$PWD/clang/bin:$PATH"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
           make $MAKE_ARGS vendor/sm8150-perf_defconfig vendor/oplus.config vendor/ath9k.config
-          make -j$(nproc) $MAKE_ARGS Image
+          make -j$(nproc) $MAKE_ARGS Image modules
 
-      - name: Package AnyKernel3
+      - name: Package AnyKernel3 & Magisk WLAN module
         run: |
+          mkdir -p dist
+          # 1. AnyKernel3
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
           cp out/arch/arm64/boot/Image AnyKernel3/
           sed -i 's/do.devicecheck=1/do.devicecheck=1/' AnyKernel3/anykernel.sh
@@ -61,11 +65,26 @@ jobs:
           sed -i 's/device.name2=.*/device.name2=OnePlus7T/' AnyKernel3/anykernel.sh
           sed -i 's/BLOCK=.*/BLOCK=auto;/' AnyKernel3/anykernel.sh
           sed -i 's/IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=1;/' AnyKernel3/anykernel.sh
-          cd AnyKernel3
-          zip -r9 ../AnyKernel3-hotdogb-ath9k.zip * -x .git README.md '*placeholder'
+          (cd AnyKernel3 && zip -r9 ../dist/AnyKernel3-hotdogb-ath9k.zip * -x .git README.md '*placeholder')
 
-      - name: Upload AnyKernel3 zip
+          # 2. Magisk module for matching qca_cld3_wlan.ko
+          mkdir -p magisk_wlan/META-INF/com/google/android
+          mkdir -p magisk_wlan/system/vendor/lib/modules
+          curl -sL "https://raw.githubusercontent.com/topjohnwu/Magisk/master/scripts/module_installer.sh" -o magisk_wlan/META-INF/com/google/android/update-binary
+          echo "#MAGISK" > magisk_wlan/META-INF/com/google/android/updater-script
+          cat << 'EOF' > magisk_wlan/module.prop
+          id=qca_cld3_wlan_custom
+          name=OnePlus 7T Custom qca_cld3_wlan
+          version=v1.0
+          versionCode=1
+          author=custom
+          description=Matching qca_cld3_wlan.ko for ath9k_htc kernel
+          EOF
+          "$PWD/clang/bin/llvm-strip" --strip-debug out/drivers/staging/qcacld-3.0/wlan.ko -o magisk_wlan/system/vendor/lib/modules/qca_cld3_wlan.ko
+          (cd magisk_wlan && zip -r9 ../dist/magisk-qca-cld3-wlan.zip *)
+
+      - name: Upload kernel + Magisk module
         uses: actions/upload-artifact@v4
         with:
-          name: AnyKernel3-hotdogb-ath9k
-          path: AnyKernel3-hotdogb-ath9k.zip
+          name: OnePlus7T-ath9k-bundle
+          path: dist/*.zip
